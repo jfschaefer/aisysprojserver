@@ -25,7 +25,7 @@ import requests as requests_lib
 logger = logging.getLogger(__name__)
 
 # type info (not using e.g. pydantic to keep dependencies minimal)
-AgentConfig = TypedDict('AgentConfig', {'agent': str, 'env': str, 'url': str, 'pwd': str})
+Credentials = TypedDict('Credentials', {'agent': str, 'env': str, 'url': str, 'pwd': str})
 Action = TypedDict('Action', {'run': str, 'act_no': int, 'action': Any})
 ActionRequest = TypedDict('ActionRequest', {'run': str, 'act_no': int, 'percept': Any})
 Message = TypedDict('Message', {'type': Literal['info', 'warning', 'error'], 'content': str, 'run': Optional[str]})
@@ -40,11 +40,11 @@ ServerResponse = TypedDict(
 )
 
 
-def get_run_url(agent_config: AgentConfig, run_id: str) -> str:
-    url = agent_config['url']
+def get_run_url(credentials: Credentials, run_id: str) -> str:
+    url = credentials['url']
     if not url.endswith('/'):
         url += '/'
-    return url + f'run/{agent_config["env"]}/{run_id}'
+    return url + f'run/{credentials["env"]}/{run_id}'
 
 
 def _handle_response(response) -> Optional[ServerResponse]:
@@ -64,7 +64,7 @@ def _handle_response(response) -> Optional[ServerResponse]:
 
 
 def send_request(
-        config: AgentConfig,
+        credentials: Credentials,
         actions: list[Action],
         *,
         to_abandon: Optional[list[str]] = None,
@@ -72,13 +72,13 @@ def send_request(
 ) -> ServerResponse:
     while True:  # retry until success
         logger.debug(f'Sending request with {len(actions) or "no"} actions: {actions}')
-        base_url = config['url']
+        base_url = credentials['url']
         if not base_url.endswith('/'):
             base_url += '/'
-        response = requests_lib.put(f'{base_url}act/{config["env"]}', json={
+        response = requests_lib.put(f'{base_url}act/{credentials["env"]}', json={
             'protocol_version': 1,
-            'agent': config['agent'],
-            'pwd': config['pwd'],
+            'agent': credentials['agent'],
+            'pwd': credentials['pwd'],
             'actions': actions,
             'to_abandon': to_abandon or [],
             'parallel_runs': parallel_runs,
@@ -173,9 +173,9 @@ class SimpleRequestProcessor(RequestProcessor):
 
 
 class Agent(abc.ABC):
-    def __init__(self, run_id: str, agent_config: AgentConfig):
+    def __init__(self, run_id: str, credentials: Credentials):
         self.__run_id = run_id
-        self.__agent_config = agent_config
+        self.__credentials = credentials
 
     @abc.abstractmethod
     def get_action(self, percept: Any, request_info: RequestInfo) -> Any:
@@ -193,39 +193,39 @@ class Agent(abc.ABC):
         }[type](f'Message for run {self.__run_id}: {content}')
 
     def get_run_url(self) -> str:
-        return get_run_url(self.__agent_config, self.__run_id)
+        return get_run_url(self.__credentials, self.__run_id)
 
     @classmethod
     def run(
             cls,
-            agent_config_file: str | Path | AgentConfig,
+            credentials_file: str | Path | Credentials,
             *,
             parallel_runs: bool = True,
             multiprocessing: bool = False,
             abandon_old_runs: bool = False,
             run_limit: Optional[int] = None,
     ):
-        agent_config = _get_agent_config(agent_config_file)
+        credentials = _get_credentials(credentials_file)
         request_processor: RequestProcessor
         if multiprocessing:
-            request_processor = MultiProcessAgentRequestProcessor(cls, agent_config)
+            request_processor = MultiProcessAgentRequestProcessor(cls, credentials)
         else:
-            request_processor = SequentialAgentRequestProcessor(cls, agent_config)
-        _run(agent_config, request_processor, parallel_runs=parallel_runs,
+            request_processor = SequentialAgentRequestProcessor(cls, credentials)
+        _run(credentials, request_processor, parallel_runs=parallel_runs,
              abandon_old_runs=abandon_old_runs, run_limit=run_limit)
 
 
 class SequentialAgentRequestProcessor(RequestProcessor):
-    def __init__(self, agent_class: type[Agent], agent_config: AgentConfig):
+    def __init__(self, agent_class: type[Agent], credentials: Credentials):
         self.agent_class = agent_class
-        self.agent_config = agent_config
+        self.credentials = credentials
         self.agents: dict[str, Agent] = {}
 
     def process_requests(self, requests: list[tuple[Any, RequestInfo]], counter: _RunTracker) -> list[Action]:
         actions: list[Action] = []
         for percept, request_info in requests:
             if request_info.run_id not in self.agents:
-                self.agents[request_info.run_id] = self.agent_class(request_info.run_id, self.agent_config)
+                self.agents[request_info.run_id] = self.agent_class(request_info.run_id, self.credentials)
 
             actions.append({
                 'run': request_info.run_id,
@@ -258,8 +258,8 @@ class AgentProcess:
         self.process = Process(target=self._run, args=(conn, agent_class))
         self.process.start()
 
-    def new_run(self, run_id: str, agent_config: AgentConfig):
-        self.send_command('new_run', run_id, agent_config)
+    def new_run(self, run_id: str, credentials: Credentials):
+        self.send_command('new_run', run_id, credentials)
 
     def finish_run(self, outcome: Any):
         self.send_command('finish_run', outcome)
@@ -284,8 +284,8 @@ class AgentProcess:
         agent: Optional[Agent] = None
         while True:
             match conn.recv():
-                case ('new_run', run_id, agent_config):
-                    agent = agent_class(run_id, agent_config)
+                case ('new_run', run_id, credentials):
+                    agent = agent_class(run_id, credentials)
                 case ('finish_run', outcome):
                     if agent is None:
                         raise RuntimeError('Invalid state (agent is None)')
@@ -304,9 +304,9 @@ class AgentProcess:
 
 
 class MultiProcessAgentRequestProcessor(RequestProcessor):
-    def __init__(self, agent_class: type[Agent], agent_config: AgentConfig):
+    def __init__(self, agent_class: type[Agent], credentials: Credentials):
         self.agent_class = agent_class
-        self.agent_config = agent_config
+        self.credentials = credentials
         self.assigned_processes: dict[str, AgentProcess] = {}
         self.unassigned_processes: list[AgentProcess] = []
 
@@ -324,7 +324,7 @@ class MultiProcessAgentRequestProcessor(RequestProcessor):
                     process = self.unassigned_processes.pop()
                 else:
                     process = AgentProcess(self.agent_class)
-                process.new_run(request_info.run_id, self.agent_config)
+                process.new_run(request_info.run_id, self.credentials)
                 self.assigned_processes[request_info.run_id] = process
 
             self.assigned_processes[request_info.run_id].send_action_request(percept, request_info)
@@ -360,7 +360,7 @@ class MultiProcessAgentRequestProcessor(RequestProcessor):
 
 
 def _run(
-        agent_config: AgentConfig,
+        credentials: Credentials,
         request_processor: RequestProcessor,
         *,
         parallel_runs: bool = True,
@@ -376,7 +376,7 @@ def _run(
         while True:
             if to_abandon:
                 logger.info(f'Abandoning {len(to_abandon)} old runs: {", ".join(to_abandon)}')
-            response = send_request(agent_config, actions_to_send, parallel_runs=parallel_runs, to_abandon=to_abandon)
+            response = send_request(credentials, actions_to_send, parallel_runs=parallel_runs, to_abandon=to_abandon)
             to_abandon = []
 
             for message in response['messages']:
@@ -394,7 +394,7 @@ def _run(
                     to_abandon.append(ar['run'])
                     continue
                 requests.append(
-                    (ar['percept'], RequestInfo(get_run_url(agent_config, ar['run']), ar['act_no'], ar['run']))
+                    (ar['percept'], RequestInfo(get_run_url(credentials, ar['run']), ar['act_no'], ar['run']))
                 )
 
             for r in requests:
@@ -402,7 +402,7 @@ def _run(
                     request_processor.on_new_run(r[1].run_id)
 
             for run_id, outcome in response['finished_runs'].items():
-                request_processor.on_finished_run(run_id, get_run_url(agent_config, run_id), outcome)
+                request_processor.on_finished_run(run_id, get_run_url(credentials, run_id), outcome)
 
             actions_to_send = request_processor.process_requests(requests, counter)
 
@@ -411,18 +411,18 @@ def _run(
         logger.info('Finished.')
 
 
-def _get_agent_config(agent_config_file: str | Path | AgentConfig) -> AgentConfig:
-    if isinstance(agent_config_file, (str, Path)):
-        agent_config = json.loads(Path(agent_config_file).read_text())
-    elif isinstance(agent_config_file, dict):
-        agent_config = agent_config_file
+def _get_credentials(credentials_file: str | Path | Credentials) -> Credentials:
+    if isinstance(credentials_file, (str, Path)):
+        credentials = json.loads(Path(credentials_file).read_text())
+    elif isinstance(credentials_file, dict):
+        credentials = credentials_file
     else:
-        raise ValueError('Invalid agent_config_file')
-    return agent_config
+        raise ValueError('Invalid credentials_file')
+    return credentials
 
 
 def run(
-        agent_config_file: str | Path | AgentConfig,
+        credentials_file: str | Path | Credentials,
         agent: Callable[[Any, RequestInfo], Any],
         *,
         parallel_runs: bool = True,
@@ -431,7 +431,7 @@ def run(
         abandon_old_runs: bool = False,
 ):
     _run(
-        _get_agent_config(agent_config_file),
+        _get_credentials(credentials_file),
         SimpleRequestProcessor(agent, processes=processes),
         parallel_runs=parallel_runs,
         run_limit=run_limit,

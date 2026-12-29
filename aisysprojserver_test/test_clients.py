@@ -6,7 +6,7 @@ from itertools import product
 from pathlib import Path
 from typing import Callable, Any
 
-from aisysprojserver_clienttools.client import AgentConfig, RequestInfo, Agent
+from aisysprojserver_clienttools.client import Credentials, RequestInfo, Agent
 from aisysprojserver_test.servertestcase import get_strong_nim_move, ServerTestCase
 
 
@@ -43,7 +43,7 @@ class ActTest(ServerTestCase):
         finally:
             requests.put = original_put
 
-    def simple_client_test(self, version: str, parallel_runs: bool, agent_config: Path | AgentConfig, **kwargs):
+    def simple_client_test(self, version: str, parallel_runs: bool, agent_config: Path | Credentials, **kwargs):
         run: Callable   # type: ignore
         if version == 'simple_v0':
             from aisysprojserver_clienttools.client_simple_v0 import run
