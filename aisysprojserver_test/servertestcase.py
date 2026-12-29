@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,9 @@ class TestAdmin(AdminClient):
 
 class TestHelper(object):
     def __init__(self):
+        self._tmpdir = tempfile.TemporaryDirectory(prefix='aisysprojserver-test-')
         self.configuration = config.TestConfig()
+        self.configuration.PERSISTENT = Path(self._tmpdir.name)
         self.app = create_app(self.configuration)
         self.flask_client = self.app.test_client()
         self.admin = TestAdmin(baseurl='http://localhost:5001',
