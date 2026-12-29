@@ -11,6 +11,7 @@ https://aisysprojserver.readthedocs.io/en/latest/clients.html
 
 import abc
 import dataclasses
+import inspect
 import json
 import logging
 import multiprocessing
@@ -140,19 +141,23 @@ class RequestProcessor(abc.ABC):
 
 
 class SimpleRequestProcessor(RequestProcessor):
-    def __init__(self, action_function: Callable[[Any, RequestInfo], Any], processes: int = 1):
+    def __init__(self, action_function: Callable[..., Any], processes: int = 1, agent_config: Any = None):
         self.action_function = action_function
+        self.agent_config = agent_config
         self.pool = None
         if processes > 1:
             self.pool = multiprocessing.Pool(processes=processes)
 
     def process_requests(self, requests: list[tuple[Any, RequestInfo]], counter: _RunTracker) -> list[Action]:
+        # for backwards compatibility, agent_config is only passed if the function has a third parameter
+        pass_config = len(inspect.signature(self.action_function).parameters) >= 3
+        extra_args = (self.agent_config,) if pass_config else ()
         if self.pool is None:
             return [
                 {
                     'run': request_info.run_id,
                     'act_no': request_info.action_number,
-                    'action': self.action_function(percept, request_info)
+                    'action': self.action_function(percept, request_info, *extra_args)
                 } for percept, request_info in requests
             ]
         else:
@@ -162,7 +167,7 @@ class SimpleRequestProcessor(RequestProcessor):
                     'act_no': request_info.action_number,
                     'action': action
                 } for action, (_percept, request_info) in zip(
-                    self.pool.starmap(self.action_function, requests),
+                    self.pool.starmap(self.action_function, [(*request, *extra_args) for request in requests]),
                     requests
                 )
             ]
@@ -199,6 +204,7 @@ class Agent(abc.ABC):
     def run(
             cls,
             credentials_file: str | Path | Credentials,
+            agent_config: Any = None,
             *,
             parallel_runs: bool = True,
             multiprocessing: bool = False,
@@ -208,24 +214,30 @@ class Agent(abc.ABC):
         credentials = _get_credentials(credentials_file)
         request_processor: RequestProcessor
         if multiprocessing:
-            request_processor = MultiProcessAgentRequestProcessor(cls, credentials)
+            request_processor = MultiProcessAgentRequestProcessor(cls, credentials, agent_config)
         else:
-            request_processor = SequentialAgentRequestProcessor(cls, credentials)
+            request_processor = SequentialAgentRequestProcessor(cls, credentials, agent_config)
         _run(credentials, request_processor, parallel_runs=parallel_runs,
              abandon_old_runs=abandon_old_runs, run_limit=run_limit)
 
 
 class SequentialAgentRequestProcessor(RequestProcessor):
-    def __init__(self, agent_class: type[Agent], credentials: Credentials):
+    def __init__(self, agent_class: type[Agent], credentials: Credentials, agent_config: Any = None):
         self.agent_class = agent_class
         self.credentials = credentials
+        self.agent_config = agent_config
         self.agents: dict[str, Agent] = {}
 
     def process_requests(self, requests: list[tuple[Any, RequestInfo]], counter: _RunTracker) -> list[Action]:
         actions: list[Action] = []
         for percept, request_info in requests:
             if request_info.run_id not in self.agents:
-                self.agents[request_info.run_id] = self.agent_class(request_info.run_id, self.credentials)
+                # for backwards compatibility, agent_config is only passed if the constructor has a third parameter
+                pass_config = len(inspect.signature(self.agent_class).parameters) >= 3
+                extra_args = (self.agent_config,) if pass_config else ()
+                self.agents[request_info.run_id] = self.agent_class(
+                    request_info.run_id, self.credentials, *extra_args
+                )
 
             actions.append({
                 'run': request_info.run_id,
@@ -258,8 +270,8 @@ class AgentProcess:
         self.process = Process(target=self._run, args=(conn, agent_class))
         self.process.start()
 
-    def new_run(self, run_id: str, credentials: Credentials):
-        self.send_command('new_run', run_id, credentials)
+    def new_run(self, run_id: str, credentials: Credentials, *extra_args):
+        self.send_command('new_run', run_id, credentials, *extra_args)
 
     def finish_run(self, outcome: Any):
         self.send_command('finish_run', outcome)
@@ -284,8 +296,8 @@ class AgentProcess:
         agent: Optional[Agent] = None
         while True:
             match conn.recv():
-                case ('new_run', run_id, credentials):
-                    agent = agent_class(run_id, credentials)
+                case ('new_run', run_id, credentials, *extra_args):
+                    agent = agent_class(run_id, credentials, *extra_args)
                 case ('finish_run', outcome):
                     if agent is None:
                         raise RuntimeError('Invalid state (agent is None)')
@@ -304,9 +316,10 @@ class AgentProcess:
 
 
 class MultiProcessAgentRequestProcessor(RequestProcessor):
-    def __init__(self, agent_class: type[Agent], credentials: Credentials):
+    def __init__(self, agent_class: type[Agent], credentials: Credentials, agent_config: Any = None):
         self.agent_class = agent_class
         self.credentials = credentials
+        self.agent_config = agent_config
         self.assigned_processes: dict[str, AgentProcess] = {}
         self.unassigned_processes: list[AgentProcess] = []
 
@@ -324,7 +337,10 @@ class MultiProcessAgentRequestProcessor(RequestProcessor):
                     process = self.unassigned_processes.pop()
                 else:
                     process = AgentProcess(self.agent_class)
-                process.new_run(request_info.run_id, self.credentials)
+                # for backwards compatibility, agent_config is only passed if the constructor has a third parameter
+                pass_config = len(inspect.signature(self.agent_class).parameters) >= 3
+                extra_args = (self.agent_config,) if pass_config else ()
+                process.new_run(request_info.run_id, self.credentials, *extra_args)
                 self.assigned_processes[request_info.run_id] = process
 
             self.assigned_processes[request_info.run_id].send_action_request(percept, request_info)
@@ -423,7 +439,8 @@ def _get_credentials(credentials_file: str | Path | Credentials) -> Credentials:
 
 def run(
         credentials_file: str | Path | Credentials,
-        agent: Callable[[Any, RequestInfo], Any],
+        agent: Callable[[Any, RequestInfo], Any] | Callable[[Any, RequestInfo, Any], Any],
+        agent_config: Any = None,
         *,
         parallel_runs: bool = True,
         processes: int = 1,
@@ -432,7 +449,7 @@ def run(
 ):
     _run(
         _get_credentials(credentials_file),
-        SimpleRequestProcessor(agent, processes=processes),
+        SimpleRequestProcessor(agent, processes=processes, agent_config=agent_config),
         parallel_runs=parallel_runs,
         run_limit=run_limit,
         abandon_old_runs=abandon_old_runs
