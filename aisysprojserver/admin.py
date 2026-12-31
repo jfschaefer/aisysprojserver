@@ -34,11 +34,11 @@ def errors():
 
 
 def get_results(env_ids: list[str]) -> dict[str, dict[str, dict]]:
-    result: dict[str, dict[str, dict]] = {}
+    result: dict[str, dict[str, dict]] = {env_id: {} for env_id in env_ids}
     m = models.AgentDataModel
     query: Select = select(
         m.identifier, m.environment, m.best_rating, m.fully_evaluated, m.total_runs
-    ).where(m.environment.in_(set(result)))
+    ).where(m.environment.in_(result))
 
     with models.Session() as session:
         for identifier, env_id, rating, fully_evaluated, total_runs in session.execute(query):
