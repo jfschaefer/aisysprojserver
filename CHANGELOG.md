@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 (released on 2026-12-31)
 * bugfix: avoid database race conditions in case multiple agent requests are sent simultaneously
 * security: temporarily not using `orjson` due to unfixed vulnerabilities
 * enhancement: `client.py` now supports passing additional data to agent.
