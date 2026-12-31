@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+* security: temporarily not using `orjson` due to unfixed vulnerabilities
+* enhancement: `client.py` now supports passing additional data to agent.
+
 ## 0.1.4 (released on 2026-09-23)
 * added support for solution verification
 * switch to gunicorn (uwsgi is in maintenance mode)

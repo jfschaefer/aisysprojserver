@@ -4,7 +4,8 @@ from pydantic import ValidationError, BaseModel, ConfigDict
 from werkzeug.exceptions import BadRequest
 
 try:
-    import orjson  # faster than standard json library
+    # import orjson  # faster than standard json library
+    raise ImportError('orjson currently insecure (see e.g. https://www.cve.org/CVERecord?id=CVE-2026-111182) - using standard json library instead')
 
     def json_dump(thing) -> str:
         return orjson.dumps(thing).decode()  # no spaces
