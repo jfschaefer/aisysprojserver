@@ -5,7 +5,7 @@ from typing import Any, Optional, Annotated
 
 from flask import g, request, jsonify
 from pydantic import BaseModel, Field, AfterValidator
-from sqlalchemy import select
+from sqlalchemy import select, text
 from werkzeug.exceptions import BadRequest
 
 from aisysprojserver import models, telemetry
@@ -175,6 +175,10 @@ class ActManager:
             self.messages.append(
                 Message(run=action.run, content='This run does not belong to your agent', type=MessageType.error))
             return None
+        if run_model.finished:
+            self.messages.append(
+                Message(run=action.run, content='This run is already finished', type=MessageType.error))
+            return None
 
         history: list[tuple[Any, Any]] = json_load(str(run_model.history))  # type: ignore
 
@@ -234,6 +238,8 @@ class ActManager:
             if isinstance(action, AbandonAction):
                 assert self.env.settings.CAN_ABANDON_RUNS
                 outcome = self.env.get_abandon_outcome(run_data)
+                if not self.lock_unchanged_run(run_model, session):
+                    return
                 self.messages.append(Message(
                     run=action.run, content='Run abandoned (as requested by client)', type=MessageType.warning)
                 )
@@ -243,7 +249,7 @@ class ActManager:
 
             else:
                 action_result = self.get_action_result(action, run_data)
-                if action_result is None:
+                if action_result is None or not self.lock_unchanged_run(run_model, session):
                     return
 
                 run_model.state = json_dump(action_result.new_state)    # type: ignore
@@ -260,6 +266,19 @@ class ActManager:
 
         if do_cleanup:
             AgentData(self.account.identifier).delete_nonrecent_runs()
+
+    def lock_unchanged_run(self, run_model: RunModel, session) -> bool:
+        """ Locks the database for writing and checks that no concurrent request has changed the run """
+        before = (run_model.history, run_model.outcome)
+        session.execute(text('BEGIN IMMEDIATE'))
+        session.refresh(run_model)
+        if (run_model.history, run_model.outcome) == before:
+            return True   # good to go
+
+        self.messages.append(Message(
+            run=str(run_model.identifier), content='The run was changed by a concurrent request', type=MessageType.error
+        ))
+        return False
 
     def process_outcome(self, outcome: Any, run_model: RunModel, session) -> bool:
         """ returns True iff cleanup is recommended """
