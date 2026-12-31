@@ -79,8 +79,10 @@ def create_verify(identifier: str):
 
 @bp.route('/verify/<identifier>', methods=['DELETE'])
 def delete_verify(identifier: str):
+    g.isJSON = True
+    require_admin_auth()
     path = VerifyConfig.verify_path / identifier
-    path.unlink()  # delete
+    shutil.rmtree(path)
     with models.Session() as session:
         kva = models.KeyValAccess(session)
         del kva[f'{identifier}#verifier']

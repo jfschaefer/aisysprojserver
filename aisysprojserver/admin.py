@@ -76,7 +76,6 @@ def removenonrecentruns():
 
 
 @bp.route('/getenvs')
-@cache.cached(timeout=10)
 def getenvs():
     g.isJSON = True
     require_admin_auth()
