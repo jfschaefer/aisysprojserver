@@ -4,6 +4,7 @@
 * bugfix: avoid database race conditions in case multiple agent requests are sent simultaneously
 * security: temporarily not using `orjson` due to unfixed vulnerabilities
 * enhancement: `client.py` now supports passing additional data to agent.
+* enhancement: optimized database queries for `/results` endpoint
 
 ## 0.1.4 (released on 2026-09-23)
 * added support for solution verification

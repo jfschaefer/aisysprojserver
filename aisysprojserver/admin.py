@@ -1,7 +1,7 @@
 import subprocess
 
 from flask import g, jsonify, request
-from sqlalchemy import text
+from sqlalchemy import Select, select, text
 from werkzeug.exceptions import NotFound
 
 from aisysprojserver import config, models
@@ -33,17 +33,20 @@ def errors():
     return jsonify(ERROR_BUFFER)
 
 
-def get_env_results(active_env: ActiveEnvironment):
-    if not active_env.exists():
-        raise NotFound()
+def get_results(env_ids: list[str]) -> dict[str, dict[str, dict]]:
+    result: dict[str, dict[str, dict]] = {}
+    m = models.AgentDataModel
+    query: Select = select(
+        m.identifier, m.environment, m.best_rating, m.fully_evaluated, m.total_runs
+    ).where(m.environment.in_(set(result)))
 
-    result: dict[str, dict] = {}
-    for agent in active_env.get_env_data().agents:
-        result[agent.agent_name] = {
-            'rating': agent.agent_rating,
-            'fully-evaluated': agent.fully_evaluated,
-            'total-runs': agent.total_number_of_runs,
-        }
+    with models.Session() as session:
+        for identifier, env_id, rating, fully_evaluated, total_runs in session.execute(query):
+            result[env_id][identifier.split('/', 1)[1]] = {
+                'rating': rating,
+                'fully-evaluated': bool(fully_evaluated),
+                'total-runs': total_runs,
+            }
     return result
 
 
@@ -51,15 +54,16 @@ def get_env_results(active_env: ActiveEnvironment):
 @cache.cached(timeout=10)
 def results_env(env_id: str):
     g.isJSON = True
-    return jsonify(get_env_results(ActiveEnvironment(env_id)))
+    if not ActiveEnvironment(env_id).exists():
+        raise NotFound()
+    return jsonify(get_results([env_id])[env_id])
 
 
 @bp.route('/results')
 @cache.cached(timeout=10)
 def results():
     g.isJSON = True
-    envs_list: list[ActiveEnvironment] = get_all_active_envs()
-    return jsonify({ae.identifier: get_env_results(ae) for ae in envs_list})
+    return jsonify(get_results([ae.identifier for ae in get_all_active_envs()]))
 
 
 @bp.route('/removenonrecentruns')
